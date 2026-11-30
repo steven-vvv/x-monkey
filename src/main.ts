@@ -1,4 +1,5 @@
 import { installXhrInterceptor } from './lib/fetch-interceptor';
+import { startFollowListCapture } from './lib/follow-list-service';
 import { initConfig, getConfig, resetLayout, updateConfig } from './lib/config-service';
 import { initTheme } from './lib/theme-service';
 import { currentUrl, syncFeatureRoute } from './lib/store';
@@ -9,6 +10,7 @@ import { unsafeWindow, GM_log, GM_registerMenuCommand, GM_unregisterMenuCommand 
 import './style.css';
 
 installXhrInterceptor();
+startFollowListCapture();
 
 /**
  * Poll `location.href` as a fallback for `urlchange`. Off by default: Tampermonkey's `window.onurlchange` works on fresh
