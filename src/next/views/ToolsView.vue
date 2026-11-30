@@ -15,10 +15,12 @@ import {
   buildIncompatCaptureExport, buildXhrCaptureExport, getCaptureRequestHeaders, getIncompatExportFilename,
   getXhrCaptureExportFilename, readCaptureQueryParam,
 } from '../../lib/xhr-capture-export';
-import { downloadJson } from '../tools-download';
+import { clearFollowList, clearFollowLists, followLists } from '../../lib/follow-list-service';
+import { buildFollowCsv, followCsvFilename, type FollowList } from '../../lib/follow-list';
+import { downloadCsv, downloadJson } from '../tools-download';
 import {
-  INCOMPAT_COPY, INCOMPAT_REASON_LABEL, TOOLS_COPY, droppedLabel, durationMs, foldHint, formatClock, formatSize, incompatCountLabel,
-  itemCountLabel, requestCountLabel, statusTone,
+  FOLLOW_COPY, FOLLOW_KIND_LABEL, INCOMPAT_COPY, INCOMPAT_REASON_LABEL, TOOLS_COPY, droppedLabel, durationMs, foldHint, formatClock, formatSize, incompatCountLabel,
+  followListCountLabel, followUserCountLabel, itemCountLabel, requestCountLabel, statusTone,
 } from '../tools-format';
 import XmBanner from '../components/XmBanner.vue';
 import XmEmpty from '../components/XmEmpty.vue';
@@ -89,6 +91,29 @@ function onClearIncompat(): void {
   downloadError.value = null;
 }
 
+// ---- following / followers lists ----
+
+const followTotalUsers = computed(() => followLists.value.reduce((sum, list) => sum + list.users.length, 0));
+
+function openFollowLists(): void {
+  toolsNavigateTo({ page: 'follow-lists' });
+}
+
+function followWho(list: FollowList): string {
+  return list.ownerHandle ? `@${list.ownerHandle}` : `ID ${list.ownerId}`;
+}
+
+function downloadFollowList(list: FollowList): void {
+  if (list.users.length === 0) return;
+  downloadError.value = null;
+  downloadCsv(buildFollowCsv(list.users), followCsvFilename(list, new Date()), (message) => { downloadError.value = message; });
+}
+
+function onClearFollowLists(): void {
+  clearFollowLists();
+  downloadError.value = null;
+}
+
 // ---- detail ----
 
 const incompatDetail = computed<IncompatRecord | undefined>(() => (
@@ -156,6 +181,7 @@ function routeLabel(value: ToolsRoute): string {
     case 'list': return '工具';
     case 'xhr-capture': return TOOLS_COPY.entryTitle;
     case 'incompat': return INCOMPAT_COPY.entryTitle;
+    case 'follow-lists': return FOLLOW_COPY.entryTitle;
     case 'xhr-detail':
     case 'incompat-detail': return '详情';
     default: return '';
@@ -216,6 +242,25 @@ watch(() => route.value.page, () => { downloadError.value = null; });
           <template v-else>
             <span class="xm-num">{{ incompatTotal > 0 ? incompatCountLabel(incompatTotal) : '已关闭' }}</span><XmIcon name="chev-r" class="xm-ico--sm" />
           </template>
+        </div>
+      </div>
+      <div
+        class="xm-entry"
+        role="button"
+        tabindex="0"
+        data-role="open-follow"
+        :aria-label="`${FOLLOW_COPY.entryTitle}，${followListCountLabel(followLists.length)}`"
+        @click="openFollowLists"
+        @keydown.enter.prevent="openFollowLists"
+        @keydown.space.prevent="openFollowLists"
+      >
+        <div class="xm-entry__icon"><XmIcon name="users" /></div>
+        <div class="xm-entry__main">
+          <div class="xm-entry__title">{{ FOLLOW_COPY.entryTitle }}</div>
+          <div class="xm-entry__desc">{{ FOLLOW_COPY.entryDesc }}</div>
+        </div>
+        <div class="xm-entry__side">
+          <span class="xm-num">{{ followLists.length > 0 ? followUserCountLabel(followTotalUsers) : followListCountLabel(0) }}</span><XmIcon name="chev-r" class="xm-ico--sm" />
         </div>
       </div>
     </div>
@@ -335,6 +380,52 @@ watch(() => route.value.page, () => { downloadError.value = null; });
           >
             <XmIcon name="download" class="xm-ico--sm" />下载全部 {{ incompatTotal }} 项
           </button>
+        </div>
+      </template>
+
+      <!-- Following / followers lists -->
+      <template v-else-if="route.page === 'follow-lists'">
+        <div class="xm-toolbar">
+          <button type="button" class="xm-btn xm-btn--ghost" data-role="clear" :disabled="followLists.length === 0" @click="onClearFollowLists">
+            <XmIcon name="trash" class="xm-ico--sm" />清空
+          </button>
+          <span class="xm-toolbar__spacer"></span>
+          <span class="xm-toolbar__meta" data-role="count">{{ followListCountLabel(followLists.length) }}</span>
+        </div>
+
+        <div class="xm-body">
+          <XmEmpty v-if="followLists.length === 0" icon="users" :title="FOLLOW_COPY.empty" :hint="FOLLOW_COPY.emptyHint" />
+          <div v-for="list in followLists" :key="list.key" class="xm-flist" :data-follow="list.key">
+            <div class="xm-flist__main">
+              <div class="xm-flist__head">
+                <span class="xm-flist__who" :title="followWho(list)">{{ followWho(list) }}</span>
+                <span class="xm-chip" data-role="kind">{{ FOLLOW_KIND_LABEL[list.kind] }}</span>
+              </div>
+              <div class="xm-flist__meta" :class="{ 'xm-flist__meta--done': list.reachedEnd }" data-role="status">
+                <span class="xm-num">{{ followUserCountLabel(list.users.length) }}</span> · {{ list.reachedEnd ? FOLLOW_COPY.reachedEnd : FOLLOW_COPY.scrollMore }}
+              </div>
+            </div>
+            <div class="xm-flist__actions">
+              <button type="button" class="xm-btn xm-btn--primary xm-btn--sm" data-role="download" :disabled="list.users.length === 0" @click="downloadFollowList(list)">
+                <XmIcon name="download" class="xm-ico--sm" />CSV
+              </button>
+              <button type="button" class="xm-iconbtn xm-iconbtn--sm" data-role="clear-one" title="清除此列表" aria-label="清除此列表" @click="clearFollowList(list.key)">
+                <XmIcon name="trash" class="xm-ico--sm" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <XmBanner
+          v-if="downloadError"
+          class="xm-banner--dock"
+          tone="danger"
+          title="下载失败"
+          :text="downloadError"
+          @close="downloadError = null"
+        />
+        <div class="xm-footer" data-role="list-footer">
+          <div class="xm-footer__meta"><span class="xm-ellip">{{ FOLLOW_COPY.memoryNote }}</span></div>
         </div>
       </template>
 

@@ -1,6 +1,7 @@
 /** Formatting and copy for the "工具" views (XHR capture list and detail). Pure functions, no store access. */
 import type { CapturedXhr } from '../lib/xhr-capture-service';
 import type { IncompatReason } from '../lib/incompat-diagnosis';
+import type { FollowListKind } from '../lib/follow-list';
 
 /** Characters of a body shown in the detail view; the full content is copied / downloaded. */
 export const PREVIEW_LIMIT = 4000;
@@ -114,4 +115,29 @@ export function incompatCountLabel(count: number): string {
 
 export function droppedLabel(count: number): string {
   return `已丢弃较早的 ${count} 条`;
+}
+
+export const FOLLOW_COPY = {
+  entryTitle: '关注列表导出',
+  entryDesc: '打开账号的“正在关注 / 关注者”页并向下滚动，收集后导出 CSV',
+  empty: '还没有收集到列表',
+  emptyHint: '打开账号主页的“正在关注”或“关注者”页并向下滚动，加载到的用户会出现在这里',
+  memoryNote: '仅存于内存，不会提交到 Tweet DB',
+  reachedEnd: '已到底',
+  scrollMore: '继续向下滚动以加载更多',
+} as const;
+
+export const FOLLOW_KIND_LABEL: Record<FollowListKind, string> = {
+  'following': '正在关注',
+  'followers': '关注者',
+  'verified-followers': '认证关注者',
+  'followers-you-know': '你认识的关注者',
+};
+
+export function followListCountLabel(count: number): string {
+  return `${count} 个列表`;
+}
+
+export function followUserCountLabel(count: number): string {
+  return `${count} 人`;
 }

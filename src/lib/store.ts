@@ -36,7 +36,8 @@ export type ToolsRoute =
   | { page: 'xhr-capture' }
   | { page: 'xhr-detail'; captureId: string }
   | { page: 'incompat' }
-  | { page: 'incompat-detail'; captureId: string };
+  | { page: 'incompat-detail'; captureId: string }
+  | { page: 'follow-lists' };
 
 export interface Breadcrumb {
   label: string;
@@ -274,6 +275,7 @@ export const toolsBreadcrumbs = computed<Breadcrumb[]>(() => {
     let label = 'Tools';
     if (r.page === 'xhr-capture') label = 'XHR Capture';
     else if (r.page === 'incompat') label = 'Incompatible';
+    else if (r.page === 'follow-lists') label = 'Follow lists';
     else if (r.page === 'xhr-detail' || r.page === 'incompat-detail') label = 'Detail';
     return { label, index: i, active: i === nav.toolsIndex };
   });
@@ -283,7 +285,7 @@ export const toolsBreadcrumbs = computed<Breadcrumb[]>(() => {
 export const toolsStackView = computed<readonly ToolsRoute[]>(() => nav.toolsStack.slice(0, nav.toolsIndex + 1));
 
 export function toolsNavigateTo(route: ToolsRoute): void {
-  if (route.page === 'xhr-capture' || route.page === 'incompat') {
+  if (route.page === 'xhr-capture' || route.page === 'incompat' || route.page === 'follow-lists') {
     if (nav.toolsIndex === 0) {
       nav.toolsStack.splice(1);
       nav.toolsStack.push(route);
