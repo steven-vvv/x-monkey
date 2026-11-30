@@ -10,6 +10,7 @@
  *   autoArchive=1 turns 持续归档 on before mount, skipForYou=1 also skips 「为你推荐」
  *   capture=1 seed XHR captures + capturing on        empty=1 do not seed the database
  *   incompat=on|off|dropped|empty-on seed the 不兼容请求 records / switch state (push: incompat, incompat-detail:incompat-N)
+ *   follow=lists|none      seed 关注列表导出 lists (push: follow-lists)
  * Scenario hook: window.__xmPreview.addHomePage(list, kind, count?, repeats?) (see XmPreviewHooks).
  */
 import { watch } from 'vue';
@@ -22,7 +23,7 @@ import { archiveRecords } from '../src/lib/db-service';
 import { configureRemoteDbClient } from '../src/lib/remote-db';
 import { unsafeWindow } from '$';
 import { configureMock, type RemoteScenario } from './remote-mock';
-import { addHomePage, seedCaptures, seedDatabase, seedIncompat } from './seed';
+import { addHomePage, seedCaptures, seedDatabase, seedFollowLists, seedIncompat } from './seed';
 import '../src/style.css';
 
 /** Hooks for screenshot scenarios (`{ call: [name, ...args] }` steps in preview/shoot.ts). */
@@ -82,6 +83,7 @@ function applyPush(tab: TabId, steps: string[]): void {
     else if (tab === 'tools' && kind === 'xhr-detail') toolsNavigateTo({ page: 'xhr-detail', captureId: arg });
     else if (tab === 'tools' && kind === 'incompat') toolsNavigateTo({ page: 'incompat' });
     else if (tab === 'tools' && kind === 'incompat-detail') toolsNavigateTo({ page: 'incompat-detail', captureId: arg });
+    else if (tab === 'tools' && kind === 'follow-lists') toolsNavigateTo({ page: 'follow-lists' });
     else console.warn(`[preview] push step "${step}" does not apply to tab "${tab}"`);
   }
 }
@@ -120,6 +122,8 @@ async function main(): Promise<void> {
   if (params.get('capture') === '1') seedCaptures();
   const incompat = params.get('incompat');
   if (incompat) seedIncompat(incompat);
+  const follow = params.get('follow');
+  if (follow) seedFollowLists(follow);
 
   const host = document.createElement('div');
   host.id = 'x-downloader-root';

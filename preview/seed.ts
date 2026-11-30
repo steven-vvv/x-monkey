@@ -5,6 +5,8 @@ import { runDbBatch, upsertMedia, upsertPost, upsertUser } from '../src/lib/db-s
 import { getFeatureTimelineNamespace } from '../src/lib/feature-timeline';
 import { buildTimelineRecordKey, getTimelinePagesByAlias, getTimelinePostIdsByAlias, ingestTimeline } from '../src/lib/timeline-store';
 import { captures, isCapturing } from '../src/lib/xhr-capture-service';
+import { followLists } from '../src/lib/follow-list-service';
+import type { FollowList, FollowUser } from '../src/lib/follow-list';
 import { incompatCaptures, incompatDroppedCount, setIncompatCapture } from '../src/lib/incompat-capture-service';
 import {
   FIXTURE_CLOCK, FIXTURE_IDS, fixtureCaptures, fixtureIncompat, fixtureHomePages, fixtureMedia, fixturePosts, fixtureTimelines, fixtureUsers, makeFeedPost,
@@ -128,4 +130,24 @@ export function seedIncompat(mode: string): void {
   if (mode !== 'empty-on') incompatCaptures.value = fixtureIncompat();
   if (mode === 'dropped') incompatDroppedCount.value = 37;
   setIncompatCapture(mode !== 'off');
+}
+
+function fixtureFollowUsers(count: number): FollowUser[] {
+  return Array.from({ length: count }, (_, i) => ({
+    id: String(1000 + i), handle: `user${i}`, name: `用户 ${i}`, protected: false, verifiedBlue: false,
+    followers: 10 * i, following: 5 * i, posts: i, createdAt: 'Sun Jun 02 00:26:10 +0000 2019', unavailableReason: '',
+  }));
+}
+
+/** `lists` = a finished following list, a partial followers list and one whose handle is unknown; `none` = nothing collected. */
+export function seedFollowLists(mode: string): void {
+  if (mode === 'none') { followLists.value = []; return; }
+  const list = (kind: FollowList['kind'], ownerId: string, ownerHandle: string, count: number, reachedEnd: boolean): FollowList => ({
+    key: `${kind}:${ownerId}`, kind, ownerId, ownerHandle, users: fixtureFollowUsers(count), reachedEnd, updatedAt: FIXTURE_CLOCK,
+  });
+  followLists.value = [
+    list('following', '1741705364217966592', 'Steven15911051', 1244, true),
+    list('followers', '1741705364217966592', 'Steven15911051', 360, false),
+    list('following', '99887766', '', 40, false),
+  ];
 }

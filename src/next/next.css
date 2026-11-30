@@ -453,6 +453,7 @@
 .xm-flist { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--xm-border); }
 .xm-flist__main { flex: 1; min-width: 0; }
 .xm-flist__head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.xm-flist__head .xm-chip { flex-shrink: 0; white-space: nowrap; }
 .xm-flist__who { font-size: var(--xm-fs-sm); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .xm-flist__meta { margin-top: 2px; font-size: var(--xm-fs-xs); color: var(--xm-text-3); font-variant-numeric: tabular-nums; }
 .xm-flist__meta--done { color: var(--xm-ok); }

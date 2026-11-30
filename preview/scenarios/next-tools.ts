@@ -11,7 +11,16 @@ const C = FIXTURE_IDS.captures;
 const req = (n: number) => `.xm-body > .xm-req:nth-child(${n})`;
 const fold = (title: string) => `[data-fold="${title}"] .xm-fold__head`;
 
+const follow = { ...panel, follow: 'lists', push: 'follow-lists' } as const;
+
 export const nextToolsScenarios: Scenario[] = [
+  // 关注列表导出: root entry, lists (dark / light / narrow), empty.
+  { name: 'next-tools-root-follow', query: { ...panel, follow: 'lists', bg: 'dark', h: '300' } },
+  { name: 'next-tools-follow-lists', query: { ...follow, bg: 'dark' } },
+  { name: 'next-tools-follow-lists-light', query: { ...follow, bg: 'light' } },
+  { name: 'next-tools-follow-lists-narrow', query: { ...follow, bg: 'dark', w: '280', h: '380' } },
+  { name: 'next-tools-follow-empty', query: { ...panel, follow: 'none', push: 'follow-lists', bg: 'light' } },
+
   // Tools root: recording (capture=1 starts recording), not recording, nothing captured.
   { name: 'next-tools-root-recording', query: { ...panel, capture: '1', bg: 'dark', h: '300' } },
   {

@@ -10,6 +10,7 @@
     "test": "tsx --test \"src/**/*.test.ts\"",
     "analyze:dumps": "tsx scripts/analyze-dumps.ts",
     "verify:parsers": "tsx --tsconfig scripts/tsconfig.json scripts/verify-parsers-runner.ts",
+    "verify:follow-lists": "tsx scripts/verify-follow-lists.ts",
     "verify:tweet-raw-schema": "tsx scripts/verify-tweet-raw-schema-coverage.ts",
     "export:archive-sample": "tsx scripts/export-archive-sample.ts",
     "preview:ui": "vite --config vite.preview.config.ts",
