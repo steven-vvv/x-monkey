@@ -91,7 +91,7 @@ tab, in any subdirectory.
 | Script | Purpose |
 | --- | --- |
 | `pnpm run verify:parsers` | Inline normalization scenarios, then every fixture through the parser and record schemas |
-| `pnpm run verify:tweet-raw-schema` | Strict raw payload schema coverage; reports fields X added or stopped sending |
+| `pnpm run verify:tweet-raw-schema` | Strict raw payload schema coverage for both X web clients (old GraphQL and the Relay client from 2026-12-14); reports fields X added or stopped sending, exits 1 on parse failures |
 | `pnpm run analyze:dumps` | Instruction, entry and payload feature counts per operation |
 | `pnpm run export:archive-sample` | Writes real archive records to `../tweet-db-v2/internal/projection/testdata/` for the Go projection tests |
 
