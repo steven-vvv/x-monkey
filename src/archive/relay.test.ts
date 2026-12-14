@@ -127,6 +127,16 @@ test('relay links: quote, nested quote reference, unavailable quote, reply and r
   assert.deepEqual(repost.post, { id: '2132498429716881706', authorId: '1', createdAt: '2026-12-14T15:30:20Z', repostOf: '2132498429716881707' });
 });
 
+test('full relay post with empty entity arrays still has its text observed', () => {
+  const { post } = collect(relayTweet('2132498429716881734', '1'));
+  assert.deepEqual(post!.text, { text: 'post 2132498429716881734' });
+  const linked = collect(relayTweet('2132498429716881735', '1', {
+    details: { full_text: 'see https://t.co/u', created_at_ms: 1797262220000, display_text_range: [0, 18] },
+    url_entities: [{ expanded_url: 'https://e.com/', indices: [4, 18], url: 'https://t.co/u' }],
+  }));
+  assert.deepEqual(linked.post!.text, { text: 'see https://t.co/u', entities: [{ type: 'url', range: [4, 18], expanded: 'https://e.com/' }] });
+});
+
 test('relay note tweet keeps the reply prefix of details and the note entities', () => {
   const { post } = collect(relayTweet('2132498429716881734', '1', {
     details: { full_text: '@a short…', created_at_ms: 1797262220000, display_text_range: [3, 9] },
@@ -164,7 +174,7 @@ test('relay community note and content warning read snake_case fields', () => {
   });
 });
 
-test('reduced media-grid fragment: time from the post id, plain text, no warning', () => {
+test('reduced media-grid fragment: time from the post id, no text, no warning', () => {
   const { post } = collect({
     __typename: 'Tweet', id: globalId('Tweet', '2122178701039137144'), rest_id: '2122178701039137144',
     core: { user_results: { result: relayUser('44') } },
@@ -174,7 +184,10 @@ test('reduced media-grid fragment: time from the post id, plain text, no warning
     media_entities2: [{ id_str: '2122178695964041216', media_url_https: 'https://pbs.twimg.com/media/g.jpg', original_info: { height: 784, width: 1168 }, type: 'photo' }],
   });
   assert.equal(post!.createdAt, '2026-11-16T04:03:25Z');
-  assert.deepEqual(post!.text, { text: '@nbcsnl lol https://t.co/7v' });
+  // Without its range and entities the text is not observed: Tweet DB would replace a stored full text with it.
+  assert.equal(post!.text, undefined);
+  assert.equal(post!.authorId, '44');
+  assert.deepEqual(post!.counts, { replies: 1, reposts: 2, quotes: 0, likes: 9 });
   assert.deepEqual(post!.mediaIds, ['2122178695964041216']);
 });
 
@@ -203,6 +216,17 @@ test('relay profile user: times, verification, identity label; unsent containers
   assert.deepEqual(user.professional, { categories: ['Media'] });
   assert.equal(user.website, null);
   assert.deepEqual(user.counts, { followers: 10, following: 2, posts: 7, mediaPosts: 3 });
+});
+
+test('relay user: a bio without its entities is not observed, with them it is', () => {
+  const collector = new ArchiveCollector();
+  collectUser(relayUser('61', { profile_bio: { description: 'see https://t.co/b' } }), 'test', collector);
+  collectUser(relayUser('62', { profile_bio: { description: 'see https://t.co/b' } }), 'test', collector, 'profile');
+  collectUser(relayUser('63', { profile_bio: { description: 'see https://t.co/b', entities: { description: { urls: [{ expanded_url: 'https://e.com/', indices: [4, 18] }] } } } }), 'test', collector);
+  assert.deepEqual(collector.warnings, []);
+  assert.equal(collector.users.get('61')!.bio, undefined);
+  assert.equal(collector.users.get('62')!.bio, undefined);
+  assert.deepEqual(collector.users.get('63')!.bio, { text: 'see https://t.co/b', entities: [{ type: 'url', range: [4, 18], expanded: 'https://e.com/' }] });
 });
 
 test('relay profile timeline: wrapper search, snake_case entries, module items, owner id from the global id', () => {

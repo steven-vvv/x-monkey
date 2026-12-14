@@ -337,7 +337,12 @@ function buildPostText(data: Json): RichText | undefined {
   const legacy = asObject(data.legacy);
   const details = asObject(data.details);
   const legacyText = asString(legacy?.full_text);
-  const fullText = legacyText ?? asString(details?.full_text);
+  // Reduced Relay fragments (media grids) send `details.full_text` without its range and entities. Tweet DB
+  // replaces a stored text as a whole, so such a text is treated as not observed rather than as one without links.
+  const relayObserved = Array.isArray(details?.display_text_range)
+    && Array.isArray(data.url_entities)
+    && Array.isArray(data.mention_entities);
+  const fullText = legacyText ?? (relayObserved ? asString(details?.full_text) : undefined);
   if (fullText === undefined) return undefined;
 
   // The Relay client moved the text to `details` and its entities next to it; `legacy.entities.media` is only a stub.
@@ -510,14 +515,18 @@ export function collectUser(input: unknown, path: string, collector: ArchiveColl
   const relayGap = relay ? undefined : gap;
 
   const profileBio = asObject(node.profile_bio);
-  const dedicatedBio = asString(profileBio?.description);
+  // Relay authors (2026-12) often carry `profile_bio.description` without its `entities`; Tweet DB replaces a stored
+  // bio as a whole, so a non-blank description without its links is not observed (the old client always sent both).
+  const description = asString(profileBio?.description);
+  const dedicatedBio = profileBio?.entities !== undefined || description?.trim() === '' ? description : undefined;
   const legacyBio = asString(legacy?.description);
   const bioSource = dedicatedBio !== undefined
     ? { text: dedicatedBio, entities: asObject(profileBio?.entities) }
     : legacyBio !== undefined
       ? { text: unescapeXText(legacyBio).text, entities: asObject(legacy?.entities) }
       : undefined;
-  let bio: RichText | null | undefined = gap;
+  const bioWithoutEntities = description !== undefined && dedicatedBio === undefined;
+  let bio: RichText | null | undefined = bioWithoutEntities ? undefined : gap;
   if (bioSource) {
     const text = bioSource.text.trim() === '' ? '' : bioSource.text;
     bio = toRichText(text, collectEntities({ urls: read(bioSource.entities, 'description', 'urls') }, (offset) => offset, codePointLength(text)));
