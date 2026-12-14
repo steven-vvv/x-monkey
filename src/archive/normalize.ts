@@ -337,11 +337,14 @@ function buildPostText(data: Json): RichText | undefined {
   const legacy = asObject(data.legacy);
   const details = asObject(data.details);
   const legacyText = asString(legacy?.full_text);
-  // Reduced Relay fragments (media grids) send `details.full_text` without its range and entities. Tweet DB
-  // replaces a stored text as a whole, so such a text is treated as not observed rather than as one without links.
+  // Reduced Relay fragments (media grids) send `details.full_text` without its range and entities, and a quoted
+  // post's own quote (`nested_quoted_tweet_results`) sends its media without `expanded_url`, so the media link loses
+  // its entity. Tweet DB replaces a stored text as a whole, so such a text is treated as not observed rather than as
+  // one without links.
   const relayObserved = Array.isArray(details?.display_text_range)
     && Array.isArray(data.url_entities)
-    && Array.isArray(data.mention_entities);
+    && Array.isArray(data.mention_entities)
+    && asArray(data.media_entities2).every((item) => read(item, 'indices') === undefined || asText(read(item, 'expanded_url')) !== undefined);
   const fullText = legacyText ?? (relayObserved ? asString(details?.full_text) : undefined);
   if (fullText === undefined) return undefined;
 

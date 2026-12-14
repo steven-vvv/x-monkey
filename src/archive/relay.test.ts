@@ -293,3 +293,21 @@ test('renamed Relay operations resolve to the records of their old names', () =>
   assert.equal(getSupportedEndpoint('HomeLatestTimelineQuery')?.operationName, 'HomeLatestTimeline');
   assert.equal(getSupportedEndpoint('constructor'), undefined);
 });
+
+test('nested relay quote whose media lacks expanded_url: text not observed (its media link would lose the entity)', () => {
+  const text = 'look https://t.co/m';
+  const media = { id_str: '7', type: 'photo', media_url_https: 'https://pbs.twimg.com/media/x.jpg', original_info: { width: 10, height: 10 }, indices: [5, 19] };
+  const reduced = collect(relayTweet('2122891483904901394', '1', {
+    details: { full_text: text, created_at_ms: 1797262220000, display_text_range: [0, 4] },
+    media_entities2: [media],
+  }));
+  assert.equal(reduced.post!.text, undefined);
+  assert.deepEqual(reduced.post!.mediaIds, ['7']);
+  const full = collect(relayTweet('2122891483904901395', '1', {
+    details: { full_text: text, created_at_ms: 1797262220000, display_text_range: [0, 4] },
+    media_entities2: [{ ...media, expanded_url: 'https://x.com/user_1/status/2122891483904901395/photo/1' }],
+  }));
+  assert.deepEqual(full.post!.text, {
+    text, visible: [0, 4], entities: [{ type: 'url', range: [5, 19], expanded: 'https://x.com/user_1/status/2122891483904901395/photo/1' }],
+  });
+});
