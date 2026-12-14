@@ -22,6 +22,8 @@ export interface EndpointSupportRecord {
 /** GraphQL operations captured into the in-memory database (2026-10 web client). */
 export const SUPPORTED_ENDPOINTS = [
   { operationName: 'TweetDetail', kind: 'tweet-detail' },
+  // A single post (Relay client, 2026-12): entities only, like TweetDetail, without an ordered list.
+  { operationName: 'TweetResultByRestId', kind: 'tweet-detail' },
   { operationName: 'HomeTimeline', kind: 'timeline', scope: 'global', prepend: true },
   // The Following feed: POST requests; `enableRanking` is its Popular sort, Recent otherwise.
   { operationName: 'HomeLatestTimeline', kind: 'timeline', scope: 'global', prepend: true, popularVariable: 'enableRanking' },
@@ -44,11 +46,26 @@ export const SUPPORTED_ENDPOINTS = [
 export type SupportedEndpoint = (typeof SUPPORTED_ENDPOINTS)[number];
 export type SupportedTimelineOperationName = Extract<SupportedEndpoint, { kind: 'timeline' }>['operationName'];
 
+/**
+ * Operations the Relay web client (2026-12-14) renamed, mapped to the record of the old name. The record keeps the old
+ * name, which keys stored lists (`Bookmarks`, `Likes`, `SearchTimeline#<product>`) and feature routes.
+ */
+export const ENDPOINT_ALIASES: Readonly<Record<string, SupportedEndpoint['operationName']>> = {
+  BookmarkTimeline: 'Bookmarks',
+  likesQuery: 'Likes',
+  SearchByRawQuery: 'SearchTimeline',
+  // The full article of a post; the same `tweet_result_by_rest_id` wrapper as TweetResultByRestId.
+  ArticleByTweetId: 'TweetResultByRestId',
+};
+
 const endpointsByName = new Map<string, EndpointSupportRecord>(SUPPORTED_ENDPOINTS.map((item) => [item.operationName, item]));
 
-/** Accepts the Relay names too (`HomeLatestTimelineQuery`); the record keeps the old name, which keys stored lists. */
+/**
+ * Accepts the Relay names too: a `Query` suffix (`HomeLatestTimelineQuery`) and the renamed operations in
+ * `ENDPOINT_ALIASES`; the record keeps the old name, which keys stored lists.
+ */
 export function getSupportedEndpoint(operationName: string): EndpointSupportRecord | undefined {
-  return lookupOperation(operationName, (name) => endpointsByName.get(name));
+  return lookupOperation(operationName, (name) => endpointsByName.get(Object.prototype.hasOwnProperty.call(ENDPOINT_ALIASES, name) ? ENDPOINT_ALIASES[name] : name));
 }
 
 /**
