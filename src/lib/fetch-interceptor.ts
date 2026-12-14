@@ -101,7 +101,8 @@ function ingestEntities(parsed: ParsedResponse): void {
 
 /**
  * Finds the list a response belongs to. User timelines are requested by
- * `variables.userId`; the profile handle used in feature routes is added as an
+ * `variables.userId` (old client) or `variables.screenName` (Relay client) and
+ * keyed by the numeric id; the profile handle used in feature routes is added as an
  * alias once the owner's record is known. Search results belong to their query
  * and product.
  */
@@ -119,8 +120,12 @@ function resolveTimelineIdentity(
   const variant = popularVariable && request.variables?.[popularVariable] === true ? 'popular' : undefined;
   if (endpoint.scope !== 'user') return { variant, scope: null, aliases: [] };
 
-  const ownerId = readStringVariable(request.variables, ['userId', 'rest_id']);
+  // The Relay client (2026-12) requests profile timelines by `screenName`; the list stays keyed by the numeric id,
+  // which the response gives as the owner of the timeline (or the parsed account with that handle).
   const screenName = readStringVariable(request.variables, ['screen_name', 'screenName']);
+  const ownerId = readStringVariable(request.variables, ['userId', 'rest_id'])
+    ?? parsed.ownerId
+    ?? (screenName ? [...parsed.users.values()].find((user) => user.handle.toLowerCase() === screenName.toLowerCase())?.id : undefined);
   const owner = ownerId ? parsed.users.get(ownerId) ?? getDbUser(ownerId) : undefined;
   const aliases = [ownerId, screenName, owner?.handle].filter((alias): alias is string => !!alias);
   return { variant, scope: ownerId ?? screenName, aliases };

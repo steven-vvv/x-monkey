@@ -539,6 +539,22 @@ function assertXhrObservationScenarios(): void {
     check(submitted.posts.find((post) => post.id === '90')?.countsObservedAt?.likes === fifthIso, 'later submissions preserve response completion time');
     check(submitted.posts.find((post) => post.id === '90')?.countsObservedAt?.views === firstIso, 'submission keeps the earlier capture time of an inherited sparse value');
     check(dbVersion.value === afterProfile, 'detail and later metadata-only recaptures leave the local version unchanged');
+
+    // Relay profile timelines (2026-12) are requested by screen name and nest the timeline in the owner's `User`
+    // (without `rest_id`); the list is still keyed by the numeric id, with the handle as an alias.
+    const relayXhr = new TestXhr();
+    const relayVariables = encodeURIComponent(JSON.stringify({ screenName: 'Relay_Owner', count: 20 }));
+    relayXhr.open('GET', `https://api.x.com/graphql/query/UserOriginalsTimeline?variables=${relayVariables}`);
+    relayXhr.send();
+    relayXhr.finish({ data: { user_result_by_screen_name: { result: {
+      __typename: 'User',
+      id: btoa('User:4242'),
+      profile_user_originals_timeline: { timeline: { instructions: [{ entries: [
+        { entry_id: 'tweet-95', content: { content: { tweet_results: { result: rawTweet('95', '4242') } } } },
+      ] }] } },
+    } } } });
+    check(getTimelinePostIds(buildTimelineRecordKey('UserOriginalsTimeline', '4242')).join() === '95', 'screenName timeline is keyed by the owner id from the response');
+    check(getTimelinePostIdsByAlias('UserOriginalsTimeline', 'relay_owner').join() === '95', 'the requested screen name resolves the list');
   } finally {
     unsubscribe();
     Date.now = originalNow;
