@@ -21,11 +21,13 @@ export const FOLLOW_OPERATIONS: Readonly<Record<string, FollowListKind>> = {
   FollowersYouKnow: 'followers-you-know',
 };
 
-/** Relay (2026-12-14) names of the list operations; 共同关注 (FollowersYouKnow) has not been captured yet. */
+/** Relay (2026-12-14) names of the list operations. */
 export const FOLLOW_OPERATION_ALIASES: Readonly<Record<string, keyof typeof FOLLOW_OPERATIONS>> = {
   followingQuery: 'Following',
   followersQuery: 'Followers',
   verifiedFollowersQuery: 'BlueVerifiedFollowers',
+  // 共同关注 (/followers_you_follow), timeline under `friends_following_timeline`.
+  followersYouFollowQuery: 'FollowersYouKnow',
 };
 
 /** The list kind of an operation, old or Relay name (a bare `Query` suffix included). */

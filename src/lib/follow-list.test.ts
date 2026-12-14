@@ -197,6 +197,7 @@ test('Relay (2026-12) list operations map to their kinds and name the owner in t
   assert.equal(followListKind('followersQuery'), 'followers');
   assert.equal(followListKind('verifiedFollowersQuery'), 'verified-followers');
   assert.equal(followListKind('FollowersYouKnowQuery'), 'followers-you-know');
+  assert.equal(followListKind('followersYouFollowQuery'), 'followers-you-know');
   assert.equal(followListKind('toString'), undefined);
   assert.equal(followListKind('UserByScreenName'), undefined);
 
