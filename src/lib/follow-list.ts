@@ -7,7 +7,11 @@
 
 export type FollowListKind = 'following' | 'followers' | 'verified-followers' | 'followers-you-know';
 
-/** GraphQL operations of the profile list pages, 2026-11 web client; all return `data.user.result.timeline.timeline`. */
+/**
+ * GraphQL operations of the profile list pages, 2026-11 web client; all return `data.user.result.timeline.timeline`.
+ * The Relay client (2026-12) has not been captured on these pages yet: its names may differ (only a `Query` suffix is
+ * handled), and the page parser already accepts its snake_case entries and nested timeline field.
+ */
 export const FOLLOW_OPERATIONS: Readonly<Record<string, FollowListKind>> = {
   Following: 'following',
   Followers: 'followers',
@@ -83,10 +87,47 @@ function read(node: unknown, ...path: string[]): unknown {
   return current;
 }
 
+/** The key of a Relay global id `base64("User:<id>")` (2026-12 client, which leaves `rest_id` out of some nodes). */
+function relayUserId(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return undefined;
+  try {
+    const decoded = atob(value);
+    return /^User:\d+$/.test(decoded) ? decoded.slice(5) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Relay times are epoch milliseconds; whole seconds like X's own `created_at`. */
+function msToIso(value: unknown): string | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? new Date(Math.floor(value / 1000) * 1000).toISOString().replace('.000Z', 'Z')
+    : undefined;
+}
+
+/** First `instructions` array under `data`, breadth first through objects (Relay nests it under a per-operation field). */
+function findInstructions(json: unknown): unknown[] | undefined {
+  const known = read(json, 'data', 'user', 'result', 'timeline', 'timeline', 'instructions');
+  if (Array.isArray(known)) return known;
+  let level = [obj(read(json, 'data'))].filter((node): node is Raw => !!node);
+  for (let depth = 0; depth < 6 && level.length > 0; depth += 1) {
+    const next: Raw[] = [];
+    for (const node of level) {
+      for (const [key, value] of Object.entries(node)) {
+        if (key === 'instructions' && Array.isArray(value)) return value;
+        const child = obj(value);
+        if (child) next.push(child);
+      }
+    }
+    level = next;
+  }
+  return undefined;
+}
+
 /** Fields moved from `legacy` to dedicated containers in 2026; read the new place first, then the old one. */
 function parseUserNode(node: Raw, entryId: string | undefined): FollowUser | null {
   const legacy = obj(node.legacy);
-  const id = str(node.rest_id) ?? entryId;
+  const id = str(node.rest_id) ?? relayUserId(node.id) ?? entryId;
   if (!id) return null;
   if (node.__typename === 'UserUnavailable') {
     return {
@@ -99,11 +140,11 @@ function parseUserNode(node: Raw, entryId: string | undefined): FollowUser | nul
     handle: str(read(node, 'core', 'screen_name')) ?? str(legacy?.screen_name) ?? '',
     name: str(read(node, 'core', 'name')) ?? str(legacy?.name) ?? '',
     protected: bool(read(node, 'privacy', 'protected')) ?? bool(legacy?.protected),
-    verifiedBlue: bool(node.is_blue_verified),
+    verifiedBlue: bool(node.is_blue_verified) ?? bool(read(node, 'verification', 'is_blue_verified')),
     followers: num(read(node, 'relationship_counts', 'followers')) ?? num(legacy?.followers_count),
     following: num(read(node, 'relationship_counts', 'following')) ?? num(legacy?.friends_count),
     posts: num(read(node, 'tweet_counts', 'tweets')) ?? num(legacy?.statuses_count),
-    createdAt: str(read(node, 'core', 'created_at')) ?? str(legacy?.created_at) ?? '',
+    createdAt: str(read(node, 'core', 'created_at')) ?? str(legacy?.created_at) ?? msToIso(read(node, 'core', 'created_at_ms')) ?? '',
     unavailableReason: '',
   };
 }
@@ -113,8 +154,8 @@ function parseUserNode(node: Raw, entryId: string | undefined): FollowUser | nul
  * shape), so a caller can tell "empty page" (`users: []`) from "not a list".
  */
 export function parseFollowPage(json: unknown): FollowPage | null {
-  const instructions = read(json, 'data', 'user', 'result', 'timeline', 'timeline', 'instructions');
-  if (!Array.isArray(instructions)) return null;
+  const instructions = findInstructions(json);
+  if (!instructions) return null;
 
   const users: FollowUser[] = [];
   let bottomCursor: string | null = null;
@@ -122,17 +163,18 @@ export function parseFollowPage(json: unknown): FollowPage | null {
   for (const instruction of instructions) {
     const item = obj(instruction);
     if (!item) continue;
-    if (item.type === 'TimelineTerminateTimeline' && item.direction === 'Bottom') terminated = true;
+    if ((item.type ?? item.__typename) === 'TimelineTerminateTimeline' && item.direction === 'Bottom') terminated = true;
     const entries = Array.isArray(item.entries) ? item.entries : [];
     for (const entry of entries) {
-      const entryId = str(read(entry, 'entryId'));
+      const entryId = str(read(entry, 'entryId')) ?? str(read(entry, 'entry_id'));
       const content = obj(read(entry, 'content'));
       if (!content) continue;
-      if (content.cursorType === 'Bottom') {
+      if ((content.cursorType ?? content.cursor_type) === 'Bottom') {
         bottomCursor = str(content.value) ?? bottomCursor;
         continue;
       }
-      let result = obj(read(content, 'itemContent', 'user_results', 'result'));
+      // Item content is `itemContent` in the old client and `content` in the Relay client.
+      let result = obj(read(content, 'itemContent', 'user_results', 'result')) ?? obj(read(content, 'content', 'user_results', 'result'));
       // Accounts behind a visibility rule come as `UserWithVisibilityResults { user }`.
       if (result && !result.rest_id && obj(result.user)) result = obj(result.user);
       if (!result) continue;

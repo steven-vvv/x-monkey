@@ -171,3 +171,22 @@ test('file names: kind, handle and local date; owner id when the handle is unkno
   assert.equal(followCsvFilename(list({ kind: 'followers' }), day), 'followers-Steven_1-20261130.csv');
   assert.equal(followCsvFilename(list({ ownerHandle: '' }), day), 'following-42-20261130.csv');
 });
+
+test('parseFollowPage accepts the Relay (2026-12) shape: nested timeline field, snake_case entries, global ids', () => {
+  const page = parseFollowPage({ data: { user_result_by_screen_name: { result: { __typename: 'User', following_timeline: { timeline: { instructions: [
+    { __typename: 'TimelineAddEntries', entries: [
+      { entry_id: 'user-12', content: { content: { user_results: { result: {
+        __typename: 'User', id: btoa('User:12'),
+        core: { name: 'Twelve', screen_name: 'twelve', created_at_ms: 1578408013042 },
+        privacy: { protected: true }, verification: { is_blue_verified: false },
+        relationship_counts: { followers: 3, following: 4 }, tweet_counts: { tweets: 5 },
+      } } } } },
+      { entry_id: 'cursor-bottom-1', content: { cursor_type: 'Bottom', value: '123|456' } },
+    ] },
+  ] } } } } } });
+  assert.deepEqual(page, {
+    users: [{ id: '12', handle: 'twelve', name: 'Twelve', protected: true, verifiedBlue: false, followers: 3, following: 4, posts: 5, createdAt: '2020-01-07T14:40:13Z', unavailableReason: '' }],
+    bottomCursor: '123|456',
+    reachedEnd: false,
+  });
+});
