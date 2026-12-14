@@ -1,3 +1,5 @@
+import { lookupOperation } from './graphql-url';
+
 export type EndpointKind = 'timeline' | 'tweet-detail' | 'user';
 
 export interface EndpointSupportRecord {
@@ -44,8 +46,9 @@ export type SupportedTimelineOperationName = Extract<SupportedEndpoint, { kind: 
 
 const endpointsByName = new Map<string, EndpointSupportRecord>(SUPPORTED_ENDPOINTS.map((item) => [item.operationName, item]));
 
+/** Accepts the Relay names too (`HomeLatestTimelineQuery`); the record keeps the old name, which keys stored lists. */
 export function getSupportedEndpoint(operationName: string): EndpointSupportRecord | undefined {
-  return endpointsByName.get(operationName);
+  return lookupOperation(operationName, (name) => endpointsByName.get(name));
 }
 
 /**

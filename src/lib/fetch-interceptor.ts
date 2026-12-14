@@ -7,6 +7,7 @@ import { buildTimelineRecordKey, ingestTimeline } from './timeline-store';
 import { noteArchiveCapture } from './auto-archive';
 import type { CapturedXhr } from './captured-xhr';
 import { diagnoseResponse, type IncompatDiagnosis, type IncompatRecord } from './incompat-diagnosis';
+import { isGraphqlUrl, parseGraphqlUrl } from './graphql-url';
 
 // --- Simple notification listeners (for badge count etc.) ---
 type CaptureListener = () => void;
@@ -46,9 +47,6 @@ export function onIncompatibleResponse(fn: IncompatListener): () => void {
   return () => incompatListeners.delete(fn);
 }
 
-// --- URL patterns ---
-const GRAPHQL_RE = /^https:\/\/x\.com\/i\/api\/graphql\/([^/?]+)\/([^/?]+)/;
-
 let captureIdCounter = 0;
 
 interface GraphqlRequestContext {
@@ -68,7 +66,7 @@ interface TrackedXhrRequest {
   startedAt: number;
 }
 
-/** GET requests carry the variables in the query; POST ones (home feeds) in the JSON body. */
+/** GET requests carry the variables in the query; POST ones (the old home feeds) in the JSON body. */
 function extractRequestVariables(url: string, body: string | null): Record<string, unknown> | null {
   try {
     const vars = new URL(url).searchParams.get('variables');
@@ -225,6 +223,59 @@ function describeRequestBody(body: unknown): string | null {
   return `[${Object.prototype.toString.call(body).slice(8, -1)}]`;
 }
 
+interface CompletedResponse {
+  status: number;
+  statusText: string;
+  headers: string;
+  body: string;
+}
+
+/** Records one finished GraphQL request (XHR or fetch) and ingests it when its operation is supported. */
+function processGraphqlExchange(tracked: TrackedXhrRequest, response: CompletedResponse, timestamp: number): void {
+  const parts = parseGraphqlUrl(tracked.url);
+  if (!parts) return;
+  const request: GraphqlRequestContext = {
+    method: tracked.method,
+    url: tracked.url,
+    graphqlId: parts.graphqlId,
+    operationName: parts.operationName,
+    variables: extractRequestVariables(tracked.url, tracked.requestBody),
+  };
+
+  const capture: CapturedXhr = {
+    id: String(++captureIdCounter),
+    timestamp,
+    startedAt: tracked.startedAt,
+    pageUrl: tracked.pageUrl,
+    method: tracked.method,
+    url: tracked.url,
+    graphqlId: request.graphqlId,
+    operationName: request.operationName,
+    requestHeaders: tracked.requestHeaders,
+    requestBody: tracked.requestBody,
+    status: response.status,
+    statusText: response.statusText,
+    responseHeaders: response.headers,
+    responseBody: response.body,
+    responseSize: response.body.length,
+  };
+  broadcastXhrCapture(capture);
+
+  if (response.status === 200) {
+    const diagnosis = handleGraphqlResponse(request, response.body, timestamp);
+    if (diagnosis) incompatListeners.forEach((fn) => fn({ capture, diagnosis }));
+  }
+}
+
+/** Absolute URL of an XHR/fetch target; relative ones resolve against the page. */
+function resolveRequestUrl(raw: string): string {
+  try {
+    return new URL(raw, unsafeWindow.location.href).href;
+  } catch {
+    return raw;
+  }
+}
+
 export function installXhrInterceptor(): void {
   const XHR = unsafeWindow.XMLHttpRequest.prototype;
   const nativeOpen = XHR.open;
@@ -241,49 +292,18 @@ export function installXhrInterceptor(): void {
     if (!tracked) return;
     const timestamp = Date.now();
     trackedRequests.delete(this);
-
-    const match = GRAPHQL_RE.exec(tracked.url);
-    if (!match) return;
-    const request: GraphqlRequestContext = {
-      method: tracked.method,
-      url: tracked.url,
-      graphqlId: match[1],
-      operationName: match[2],
-      variables: extractRequestVariables(tracked.url, tracked.requestBody),
-    };
-
-    const responseBody = this.responseText;
-    const responseHeaders = this.getAllResponseHeaders();
-
-    const capture: CapturedXhr = {
-      id: String(++captureIdCounter),
-      timestamp,
-      startedAt: tracked.startedAt,
-      pageUrl: tracked.pageUrl,
-      method: tracked.method,
-      url: tracked.url,
-      graphqlId: request.graphqlId,
-      operationName: request.operationName,
-      requestHeaders: tracked.requestHeaders,
-      requestBody: tracked.requestBody,
+    processGraphqlExchange(tracked, {
       status: this.status,
       statusText: this.statusText,
-      responseHeaders,
-      responseBody,
-      responseSize: responseBody.length,
-    };
-    broadcastXhrCapture(capture);
-
-    if (this.status === 200) {
-      const diagnosis = handleGraphqlResponse(request, responseBody, timestamp);
-      if (diagnosis) incompatListeners.forEach((fn) => fn({ capture, diagnosis }));
-    }
+      headers: this.getAllResponseHeaders(),
+      body: this.responseText,
+    }, timestamp);
   }
 
   XHR.open = function (this: XMLHttpRequest, ...args: any[]) {
     const method = String(args[0]).toUpperCase();
-    const url = String(args[1]);
-    if (GRAPHQL_RE.test(url)) {
+    const url = resolveRequestUrl(String(args[1]));
+    if (isGraphqlUrl(url)) {
       trackedRequests.set(this, {
         method,
         url,
@@ -319,4 +339,72 @@ export function installXhrInterceptor(): void {
   };
 
   GM_log('[XHR Interceptor] XMLHttpRequest interceptor installed');
+  installFetchInterceptor();
+}
+
+function formatHeaders(headers: Headers): string {
+  let text = '';
+  headers.forEach((value, name) => { text += `${name}: ${value}\r\n`; });
+  return text;
+}
+
+/**
+ * The Relay client may call GraphQL through `fetch` instead of XHR. The response is cloned, so the page reads its own
+ * copy untouched; request bodies of `Request` objects cannot be read synchronously and are recorded only when passed
+ * in `init`.
+ */
+function installFetchInterceptor(): void {
+  const win = unsafeWindow as Window & typeof globalThis;
+  const nativeFetch = win.fetch;
+  if (typeof nativeFetch !== 'function') return;
+
+  win.fetch = function (input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    let tracked: TrackedXhrRequest | null = null;
+    try {
+      // The page's own Request class: under the userscript sandbox `Request` may belong to another realm.
+      const isRequest = typeof win.Request === 'function' && input instanceof win.Request;
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url;
+      const url = resolveRequestUrl(rawUrl);
+      if (isGraphqlUrl(url)) {
+        const headers = new Headers(init?.headers ?? (isRequest ? (input as Request).headers : undefined));
+        const requestHeaders: Array<[string, string]> = [];
+        headers.forEach((value, name) => requestHeaders.push([name, value]));
+        tracked = {
+          method: String(init?.method ?? (isRequest ? (input as Request).method : 'GET')).toUpperCase(),
+          url,
+          requestHeaders,
+          requestBody: describeRequestBody(init?.body),
+          pageUrl: unsafeWindow.location.href,
+          startedAt: Date.now(),
+        };
+      }
+    } catch (error) {
+      GM_log('[Fetch Interceptor] Failed to inspect request', error);
+      tracked = null;
+    }
+
+    const result = nativeFetch.call(win, input as RequestInfo, init);
+    if (!tracked) return result;
+    const request = tracked;
+    return result.then((response) => {
+      response.clone().text().then(
+        (body) => {
+          try {
+            processGraphqlExchange(request, {
+              status: response.status,
+              statusText: response.statusText,
+              headers: formatHeaders(response.headers),
+              body,
+            }, Date.now());
+          } catch (error) {
+            GM_log('[Fetch Interceptor] Failed to handle response', error);
+          }
+        },
+        (error) => GM_log('[Fetch Interceptor] Failed to read response', error),
+      );
+      return response;
+    });
+  };
+
+  GM_log('[Fetch Interceptor] fetch interceptor installed');
 }
