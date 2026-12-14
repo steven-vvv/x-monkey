@@ -1,9 +1,8 @@
 import { shallowRef } from 'vue';
 import { onXhrCapture, type CapturedXhr } from './fetch-interceptor';
 import { getDbUser } from './db-service';
-import { lookupOperation } from './graphql-url';
 import {
-  FOLLOW_OPERATIONS, followListKey, mergeFollowPage, parseFollowPage, profileHandleFromPageUrl, type FollowList,
+  followListKey, followListKind, mergeFollowPage, parseFollowPage, profileHandleFromPageUrl, type FollowList,
 } from './follow-list';
 
 export type { FollowList, FollowListKind } from './follow-list';
@@ -25,10 +24,8 @@ function readOwnerId(url: string, body: string | null): string | null {
 }
 
 function ingest(capture: CapturedXhr): void {
-  const kind = lookupOperation(capture.operationName, (name) => FOLLOW_OPERATIONS[name]);
+  const kind = followListKind(capture.operationName);
   if (!kind || capture.status !== 200) return;
-  const ownerId = readOwnerId(capture.url, capture.requestBody);
-  if (!ownerId) return;
   let page;
   try {
     page = parseFollowPage(JSON.parse(capture.responseBody));
@@ -36,6 +33,9 @@ function ingest(capture: CapturedXhr): void {
     return;
   }
   if (!page) return;
+  // The Relay client (2026-12) requests the lists by `screenName`; the response names the owner then.
+  const ownerId = readOwnerId(capture.url, capture.requestBody) ?? page.ownerId;
+  if (!ownerId) return;
 
   const key = followListKey(kind, ownerId);
   const current = followLists.value.find((list) => list.key === key);

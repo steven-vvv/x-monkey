@@ -5,12 +5,14 @@
  * The list is local only. It is not part of the archive model: the record keeps the few account fields the CSV needs.
  */
 
+import { lookupOperation } from './graphql-url';
+
 export type FollowListKind = 'following' | 'followers' | 'verified-followers' | 'followers-you-know';
 
 /**
  * GraphQL operations of the profile list pages, 2026-11 web client; all return `data.user.result.timeline.timeline`.
- * The Relay client (2026-12) has not been captured on these pages yet: its names may differ (only a `Query` suffix is
- * handled), and the page parser already accepts its snake_case entries and nested timeline field.
+ * The Relay client (2026-12-14) renamed them (`FOLLOW_OPERATION_ALIASES`), requests them by `screenName` instead of
+ * `userId` and nests the timeline under `data.user_result_by_screen_name.result.<kind>_timeline`.
  */
 export const FOLLOW_OPERATIONS: Readonly<Record<string, FollowListKind>> = {
   Following: 'following',
@@ -18,6 +20,22 @@ export const FOLLOW_OPERATIONS: Readonly<Record<string, FollowListKind>> = {
   BlueVerifiedFollowers: 'verified-followers',
   FollowersYouKnow: 'followers-you-know',
 };
+
+/** Relay (2026-12-14) names of the list operations; 共同关注 (FollowersYouKnow) has not been captured yet. */
+export const FOLLOW_OPERATION_ALIASES: Readonly<Record<string, keyof typeof FOLLOW_OPERATIONS>> = {
+  followingQuery: 'Following',
+  followersQuery: 'Followers',
+  verifiedFollowersQuery: 'BlueVerifiedFollowers',
+};
+
+/** The list kind of an operation, old or Relay name (a bare `Query` suffix included). */
+export function followListKind(operationName: string): FollowListKind | undefined {
+  const lookup = (name: string): FollowListKind | undefined => {
+    const target = Object.prototype.hasOwnProperty.call(FOLLOW_OPERATION_ALIASES, name) ? FOLLOW_OPERATION_ALIASES[name] : name;
+    return Object.prototype.hasOwnProperty.call(FOLLOW_OPERATIONS, target) ? FOLLOW_OPERATIONS[target] : undefined;
+  };
+  return lookupOperation(operationName, lookup);
+}
 
 export interface FollowUser {
   id: string;
@@ -42,6 +60,11 @@ export interface FollowPage {
   bottomCursor: string | null;
   /** The page says nothing follows it: a closing bottom cursor (`0|...`), a bottom terminator or no bottom cursor at all. */
   reachedEnd: boolean;
+  /**
+   * The account whose list this is, from the user that wraps the timeline. The Relay client requests the lists by
+   * `screenName`, so this is the only numeric id it gives.
+   */
+  ownerId?: string;
 }
 
 export interface FollowList {
@@ -124,6 +147,16 @@ function findInstructions(json: unknown): unknown[] | undefined {
   return undefined;
 }
 
+/** The id of the user wrapping the list timeline (old: `data.user.result`, Relay: `data.user_result_by_*.result`). */
+function listOwnerId(json: unknown): string | undefined {
+  for (const field of ['user', 'user_result_by_screen_name', 'user_result_by_rest_id']) {
+    const owner = obj(read(json, 'data', field, 'result'));
+    const id = owner ? str(owner.rest_id) ?? relayUserId(owner.id) : undefined;
+    if (id) return id;
+  }
+  return undefined;
+}
+
 /** Fields moved from `legacy` to dedicated containers in 2026; read the new place first, then the old one. */
 function parseUserNode(node: Raw, entryId: string | undefined): FollowUser | null {
   const legacy = obj(node.legacy);
@@ -156,6 +189,7 @@ function parseUserNode(node: Raw, entryId: string | undefined): FollowUser | nul
 export function parseFollowPage(json: unknown): FollowPage | null {
   const instructions = findInstructions(json);
   if (!instructions) return null;
+  const ownerId = listOwnerId(json);
 
   const users: FollowUser[] = [];
   let bottomCursor: string | null = null;
@@ -182,7 +216,12 @@ export function parseFollowPage(json: unknown): FollowPage | null {
       if (user) users.push(user);
     }
   }
-  return { users, bottomCursor, reachedEnd: terminated || bottomCursor === null || bottomCursor.startsWith('0|') };
+  return {
+    users,
+    bottomCursor,
+    reachedEnd: terminated || bottomCursor === null || bottomCursor.startsWith('0|'),
+    ...(ownerId ? { ownerId } : {}),
+  };
 }
 
 // ---- merging ----

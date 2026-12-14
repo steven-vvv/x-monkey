@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   buildFollowCsv, csvField, followCsvFilename, formatCreatedAt, mergeFollowPage, parseFollowPage,
-  profileHandleFromPageUrl, type FollowList, type FollowUser,
+  profileHandleFromPageUrl, type FollowList, type FollowUser, followListKind,
 } from './follow-list.ts';
 
 type Raw = Record<string, any>;
@@ -189,4 +189,27 @@ test('parseFollowPage accepts the Relay (2026-12) shape: nested timeline field, 
     bottomCursor: '123|456',
     reachedEnd: false,
   });
+});
+
+test('Relay (2026-12) list operations map to their kinds and name the owner in the response', () => {
+  assert.equal(followListKind('Following'), 'following');
+  assert.equal(followListKind('followingQuery'), 'following');
+  assert.equal(followListKind('followersQuery'), 'followers');
+  assert.equal(followListKind('verifiedFollowersQuery'), 'verified-followers');
+  assert.equal(followListKind('FollowersYouKnowQuery'), 'followers-you-know');
+  assert.equal(followListKind('toString'), undefined);
+  assert.equal(followListKind('UserByScreenName'), undefined);
+
+  const page = parseFollowPage({
+    data: {
+      user_result_by_screen_name: {
+        result: {
+          __typename: 'User',
+          id: Buffer.from('User:42').toString('base64'),
+          following_timeline: { timeline: { instructions: [{ __typename: 'TimelineAddEntries', entries: [] }] } },
+        },
+      },
+    },
+  });
+  assert.equal(page?.ownerId, '42');
 });
