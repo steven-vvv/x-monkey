@@ -67,6 +67,52 @@ function read(value: unknown, ...path: string[]): unknown {
   return current;
 }
 
+/** The first defined value among several paths: old (camelCase) and Relay (snake_case) field names. */
+function readFirst(value: unknown, ...paths: string[][]): unknown {
+  for (const path of paths) {
+    const found = read(value, ...path);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+function decodeBase64(text: string): string | undefined {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(text)) return undefined;
+  try {
+    return atob(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Decodes a Relay global id, `base64("<Type>:<key>")` (`VXNlcjo0NDE5NjM5Nw==` is `User:44196397`), into its key
+ * when the type matches. The Relay client (2026-12) leaves `rest_id` out of some nodes.
+ */
+function decodeGlobalId(value: unknown, type: string): string | undefined {
+  const decoded = typeof value === 'string' ? decodeBase64(value) : undefined;
+  return decoded?.startsWith(`${type}:`) ? decoded.slice(type.length + 1) : undefined;
+}
+
+/** The id of a `User` node: `rest_id`, else its Relay global id. */
+export function userIdOf(node: unknown): string | undefined {
+  return asId(read(node, 'rest_id')) ?? asId(decodeGlobalId(read(node, 'id'), 'User'));
+}
+
+/**
+ * The media id inside an `ApiMedia` global id. Its key is a Thrift struct whose first member is a struct (field 5)
+ * that starts with the media id as an i64 (field 1): `0c 0005 0a 0001 <8 bytes>`. It equals `media_id` where X
+ * sends both (ArticleByTweetId), and is the only id of an article cover in timelines.
+ */
+function decodeApiMediaId(value: unknown): string | undefined {
+  const key = decodeGlobalId(value, 'ApiMedia');
+  const header = [0x0c, 0x00, 0x05, 0x0a, 0x00, 0x01];
+  if (!key || key.length < header.length + 8 || header.some((byte, index) => key.charCodeAt(index) !== byte)) return undefined;
+  let id = 0n;
+  for (let index = header.length; index < header.length + 8; index += 1) id = (id << 8n) | BigInt(key.charCodeAt(index));
+  return asId(id.toString());
+}
+
 /** Drops `undefined` fields and empty containers so absent data stays absent. */
 function compact<T extends Json>(value: T): T | undefined {
   const result: Json = {};
@@ -109,6 +155,25 @@ function toInstant(value: unknown): Instant | undefined {
   }
 
   return formatInstant(Date.parse(text));
+}
+
+/** Relay times are epoch milliseconds; X's own times have whole seconds, kept so both schemas give the same instant. */
+function msToInstant(value: unknown): Instant | undefined {
+  const milliseconds = asNumber(value);
+  return milliseconds === undefined ? undefined : formatInstant(Math.floor(milliseconds / 1000) * 1000);
+}
+
+const SNOWFLAKE_EPOCH_MS = 1288834974657n;
+
+/**
+ * The creation time encoded in a post id (snowflake ids, since 2010-11), truncated to the second like X's own
+ * `created_at`, which it matched for every post of the 2026-10..12 captures. Only used for the reduced post
+ * fragments of the Relay client (media grids, ArticleByTweetId) that carry no time.
+ */
+function snowflakeInstant(id: string): Instant | undefined {
+  const value = BigInt(id);
+  if (value < 1n << 36n) return undefined;
+  return msToInstant(Number((value >> 22n) + SNOWFLAKE_EPOCH_MS));
 }
 
 function toRect(value: unknown): Rect | undefined {
@@ -270,13 +335,27 @@ function toRichText(text: string, entities: Entity[], visible?: Range, styles: T
  */
 function buildPostText(data: Json): RichText | undefined {
   const legacy = asObject(data.legacy);
-  const fullText = asString(legacy?.full_text);
+  const details = asObject(data.details);
+  const legacyText = asString(legacy?.full_text);
+  const fullText = legacyText ?? asString(details?.full_text);
   if (fullText === undefined) return undefined;
 
+  // The Relay client moved the text to `details` and its entities next to it; `legacy.entities.media` is only a stub.
+  const sourceEntities: SourceEntities | undefined = legacyText !== undefined
+    ? asObject(legacy?.entities) as SourceEntities
+    : {
+      urls: data.url_entities,
+      user_mentions: data.mention_entities,
+      hashtags: details?.hashtag_entities,
+      symbols: details?.cashtag_entities,
+      smarttags: details?.smarttags,
+      timestamps: details?.timestamps,
+      media: data.media_entities2,
+    };
   const unescaped = unescapeXText(fullText);
   const length = codePointLength(unescaped.text);
-  const legacyEntities = collectEntities(asObject(legacy?.entities) as SourceEntities, unescaped.mapOffset, length);
-  const visible = toRange(legacy?.display_text_range, unescaped.mapOffset, length);
+  const legacyEntities = collectEntities(sourceEntities, unescaped.mapOffset, length);
+  const visible = toRange(legacyText !== undefined ? legacy?.display_text_range : details?.display_text_range, unescaped.mapOffset, length);
 
   const note = asObject(read(data, 'note_tweet', 'note_tweet_results', 'result'));
   const noteText = asString(note?.text);
@@ -301,9 +380,9 @@ function timelineTextToRichText(value: unknown): RichText | undefined {
   const length = codePointLength(text);
   const entities: Entity[] = [];
   for (const entity of asArray(read(value, 'entities'))) {
-    const range: Range = [asCount(read(entity, 'fromIndex')) ?? -1, asCount(read(entity, 'toIndex')) ?? -1];
+    const range: Range = [asCount(readFirst(entity, ['fromIndex'], ['from_index'])) ?? -1, asCount(readFirst(entity, ['toIndex'], ['to_index'])) ?? -1];
     // Note links carry the destination next to the t.co link; the text shows a shortened form.
-    const url = asText(read(entity, 'ref', 'expandedUrl')) ?? asText(read(entity, 'ref', 'url'));
+    const url = asText(readFirst(entity, ['ref', 'expandedUrl'], ['ref', 'expanded_url'])) ?? asText(read(entity, 'ref', 'url'));
     const userId = asId(read(entity, 'ref', 'mention_results', 'result', 'rest_id'));
     if (range[0] < 0 || !isValidRange(range, length)) continue;
     if (userId) entities.push({ type: 'mention', range, userId });
@@ -314,20 +393,29 @@ function timelineTextToRichText(value: unknown): RichText | undefined {
 
 // --- Users ---
 
+/**
+ * The affiliation badge. The Relay client sends the full label as `identity_profile_labels_highlighted_label`
+ * and at most its name in `affiliates_highlighted_label`; fields are read from either, in that order. Its
+ * automated-account mentions carry only a handle, so `ownerId` is only known from the old client.
+ */
 function normalizeAffiliation(user: Json): User['affiliation'] {
-  const label = asObject(read(user, 'affiliates_highlighted_label', 'label'));
-  const name = asText(label?.description);
-  if (!label || !name) return undefined;
+  const labels = [read(user, 'identity_profile_labels_highlighted_label', 'label'), read(user, 'affiliates_highlighted_label', 'label')]
+    .map(asObject)
+    .filter((label): label is Json => !!label);
+  const first = (...paths: string[][]) => labels.map((label) => asText(readFirst(label, ...paths))).find(Boolean);
+  const name = first(['description']);
+  if (!name) return undefined;
 
-  const ownerId = asArray(read(label, 'longDescription', 'entities'))
+  const ownerId = labels
+    .flatMap((label) => asArray(readFirst(label, ['longDescription', 'entities'], ['long_description', 'entities'])))
     .map((entity) => asId(read(entity, 'ref', 'mention_results', 'result', 'rest_id')))
     .find(Boolean);
 
   return compact({
     name,
-    url: asText(read(label, 'url', 'url')),
-    badgeUrl: asText(read(label, 'badge', 'url')),
-    kind: asText(label.userLabelType),
+    url: first(['url', 'url']),
+    badgeUrl: first(['badge', 'url']),
+    kind: first(['userLabelType'], ['user_label_type']),
     ownerId,
   });
 }
@@ -405,7 +493,7 @@ export function collectUser(input: unknown, path: string, collector: ArchiveColl
   const node = asObject(read(input, 'result')) ?? asObject(input);
   if (!node) return undefined;
 
-  const id = asId(node.rest_id);
+  const id = userIdOf(node);
   const legacy = asObject(node.legacy);
   const handle = asText(read(node, 'core', 'screen_name')) ?? asText(legacy?.screen_name);
   const name = asString(read(node, 'core', 'name')) ?? asString(legacy?.name);
@@ -416,6 +504,10 @@ export function collectUser(input: unknown, path: string, collector: ArchiveColl
 
   const profile = context === 'profile';
   const gap = profile ? null : undefined;
+  // The Relay client (2026-12) times in milliseconds and moved `is_blue_verified` into `verification`. Its profile
+  // query carries no pinned posts and no professional type, so those stay unobserved instead of `null`.
+  const relay = read(node, 'core', 'created_at_ms') !== undefined || read(node, 'verification', 'is_blue_verified') !== undefined;
+  const relayGap = relay ? undefined : gap;
 
   const profileBio = asObject(node.profile_bio);
   const dedicatedBio = asString(profileBio?.description);
@@ -435,12 +527,13 @@ export function collectUser(input: unknown, path: string, collector: ArchiveColl
 
   const pinnedList = observedList(read(node, 'pinned_items', 'tweet_ids_str'), legacy?.pinned_tweet_ids_str)
     ?? (profile && asObject(node.pinned_items) ? [] : undefined);
+  const pinnedGap = relay && !asObject(node.pinned_items) ? undefined : gap;
   const withheldList = observedList(read(node, 'profile_bio', 'withheld_in_countries'), legacy?.withheld_in_countries);
 
   const parodyLabel = asString(node.parody_commentary_fan_label);
   const parody = parodyLabel === undefined ? gap : parodyLabel.trim() === '' || parodyLabel === 'None' ? '' : parodyLabel;
 
-  const blue = asBoolean(node.is_blue_verified);
+  const blue = asBoolean(node.is_blue_verified) ?? asBoolean(read(node, 'verification', 'is_blue_verified'));
   const verifiedType = observedText(read(node, 'verification', 'verified_type'));
   const verified = blue === undefined && verifiedType === undefined
     ? gap
@@ -453,22 +546,22 @@ export function collectUser(input: unknown, path: string, collector: ArchiveColl
     ? categoryItems.map((item) => asText(read(item, 'name'))).filter((value): value is string => !!value)
     : undefined;
   const professionalOut = professionalType === undefined && professionalCategories === undefined
-    ? gap
-    : defined({ type: professionalType ?? gap, categories: professionalCategories ?? gap });
+    ? (relay && professional ? undefined : gap)
+    : defined({ type: professionalType ?? relayGap, categories: professionalCategories ?? gap });
 
   const user: User = {
     id,
     handle,
     name,
     ...defined({
-      createdAt: toInstant(read(node, 'core', 'created_at') ?? legacy?.created_at),
+      createdAt: toInstant(read(node, 'core', 'created_at') ?? legacy?.created_at) ?? msToInstant(read(node, 'core', 'created_at_ms')),
       avatarUrl: asText(read(node, 'avatar', 'image_url')) ?? asText(legacy?.profile_image_url_https),
       avatarShape: observedText(node.profile_image_shape) ?? gap,
       bannerUrl: observedText(read(node, 'banner', 'image_url'), legacy?.profile_banner_url) ?? gap,
       bio,
       location: observedText(read(node, 'location', 'location'), legacy?.location) ?? gap,
       website: observedWebsite(websiteEntities) ?? gap,
-      pinnedPostIds: pinnedList ? pinnedList.map(asId).filter((value): value is string => !!value) : gap,
+      pinnedPostIds: pinnedList ? pinnedList.map(asId).filter((value): value is string => !!value) : pinnedGap,
       protected: asBoolean(read(node, 'privacy', 'protected')) ?? asBoolean(legacy?.protected),
       sensitive: asBoolean(node.possibly_sensitive) ?? asBoolean(legacy?.possibly_sensitive) ?? gap,
       interstitial: observedText(read(node, 'profile_metadata', 'profile_interstitial_type'), legacy?.profile_interstitial_type) ?? gap,
@@ -537,7 +630,7 @@ function collectMedia(input: unknown, path: string, collector: ArchiveCollector)
         })),
       }) as Media['video'],
       sourcePostId: asId(item.source_status_id_str),
-      sourceUserId: asId(item.source_user_id_str),
+      sourceUserId: asId(item.source_user_id_str) ?? (sourceUser !== undefined ? userIdOf(sourceUser) : undefined),
       sensitive: nonEmpty(Object.entries(asObject(item.sensitive_media_warning) ?? {})
         .filter(([, flagged]) => flagged === true)
         .map(([name]) => name)
@@ -555,8 +648,10 @@ function collectMedia(input: unknown, path: string, collector: ArchiveCollector)
 
 /** Article images arrive as `ApiImage` references rather than tweet media; other kinds are not seen yet. */
 function collectArticleMedia(input: unknown, path: string, collector: ArchiveCollector): string | undefined {
-  const id = asId(read(input, 'media_id'));
-  const info = asObject(read(input, 'media_info'));
+  // Relay wraps each one in `{ id, result }` (`cover_media_results`, `media_entities_results`).
+  const node = read(input, 'media_info') === undefined && read(input, 'result') !== undefined ? read(input, 'result') : input;
+  const id = asId(read(node, 'media_id')) ?? decodeApiMediaId(read(node, 'id'));
+  const info = asObject(read(node, 'media_info'));
   const url = asText(info?.original_img_url);
   if (!id || !url || info?.__typename !== 'ApiImage') return undefined;
   const media: Media = {
@@ -724,13 +819,13 @@ function collectCard(input: unknown, path: string, collector: ArchiveCollector):
 
 function collectArticle(input: unknown, path: string, collector: ArchiveCollector): Article | undefined {
   const result = asObject(read(input, 'article_results', 'result'));
-  const id = asId(result?.rest_id);
+  const id = asId(result?.rest_id) ?? asId(decodeGlobalId(result?.id, 'ArticleEntity'));
   const title = asString(result?.title);
   if (!result || !id || title === undefined) return undefined;
 
   const entityKeys = new Map<string, number>();
   const entities: NonNullable<Article['entities']> = [];
-  for (const item of asArray(read(result, 'content_state', 'entityMap'))) {
+  for (const item of asArray(readFirst(result, ['content_state', 'entityMap'], ['content_state', 'entity_map']))) {
     const key = asString(read(item, 'key'));
     const type = asText(read(item, 'value', 'type'));
     if (key === undefined || !type) continue;
@@ -744,13 +839,13 @@ function collectArticle(input: unknown, path: string, collector: ArchiveCollecto
     const type = asText(read(block, 'type'));
     const text = asString(read(block, 'text'));
     if (!type || text === undefined) return [];
-    const styles = asArray(read(block, 'inlineStyleRanges')).flatMap((span) => {
+    const styles = asArray(readFirst(block, ['inlineStyleRanges'], ['inline_style_ranges'])).flatMap((span) => {
       const offset = asCount(read(span, 'offset'));
       const length = asCount(read(span, 'length'));
       const style = asText(read(span, 'style'));
       return offset !== undefined && length !== undefined && style ? [[offset, length, style] as [number, number, string]] : [];
     });
-    const spans = asArray(read(block, 'entityRanges')).flatMap((span) => {
+    const spans = asArray(readFirst(block, ['entityRanges'], ['entity_ranges'])).flatMap((span) => {
       const offset = asCount(read(span, 'offset'));
       const length = asCount(read(span, 'length'));
       const key = entityKeys.get(String(read(span, 'key')));
@@ -768,10 +863,12 @@ function collectArticle(input: unknown, path: string, collector: ArchiveCollecto
     }];
   });
 
-  const cover = read(result, 'cover_media');
-  const coverMediaId = cover !== undefined ? collectArticleMedia(cover, `${path}.cover_media`, collector) : undefined;
-  const mediaIds = asArray(result.media_entities)
-    .map((item, index) => collectArticleMedia(item, `${path}.media_entities[${index}]`, collector))
+  const coverKey = read(result, 'cover_media') !== undefined ? 'cover_media' : 'cover_media_results';
+  const cover = read(result, coverKey);
+  const coverMediaId = cover !== undefined ? collectArticleMedia(cover, `${path}.${coverKey}`, collector) : undefined;
+  const mediaKey = Array.isArray(result.media_entities) && result.media_entities.length > 0 ? 'media_entities' : 'media_entities_results';
+  const mediaIds = asArray(result[mediaKey])
+    .map((item, index) => collectArticleMedia(item, `${path}.${mediaKey}[${index}]`, collector))
     .filter((value): value is string => !!value);
 
   const article = {
@@ -781,7 +878,7 @@ function collectArticle(input: unknown, path: string, collector: ArchiveCollecto
       preview: asText(result.preview_text),
       coverMediaId,
       publishedAt: toInstant(read(result, 'metadata', 'first_published_at_secs')),
-      modifiedAt: toInstant(read(result, 'lifecycle_state', 'modified_at_secs')),
+      modifiedAt: toInstant(readFirst(result, ['lifecycle_state', 'modified_at_secs'], ['metadata', 'modified_at_secs'])),
       blocks: nonEmpty(blocks),
       entities: nonEmpty(entities),
       mediaIds: nonEmpty(mediaIds),
@@ -833,8 +930,8 @@ export function readTombstone(input: unknown): string | undefined {
   if (!text) return undefined;
   const length = codePointLength(text);
   const linkStart = asArray(read(node, 'tombstone', 'text', 'entities'))
-    .filter((entity) => asCount(read(entity, 'toIndex')) === length)
-    .map((entity) => asCount(read(entity, 'fromIndex')))
+    .filter((entity) => asCount(readFirst(entity, ['toIndex'], ['to_index'])) === length)
+    .map((entity) => asCount(readFirst(entity, ['fromIndex'], ['from_index'])))
     .find((start) => start !== undefined);
   return asText((linkStart === undefined ? text : sliceCodePoints(text, 0, linkStart)).trim());
 }
@@ -843,8 +940,22 @@ function unwrapTweetResult(input: unknown): Json | undefined {
   const node = asObject(input);
   if (!node) return undefined;
   if (node.__typename === 'TweetWithVisibilityResults') return asObject(node.tweet);
-  if (node.__typename === 'TweetTombstone') return undefined;
+  // `TweetUnavailable` (Relay, 2026-12) carries only a reason such as `Blocked`, no notice text.
+  if (node.__typename === 'TweetTombstone' || node.__typename === 'TweetUnavailable') return undefined;
   return node;
+}
+
+/** The post id of a `*_results` wrapper (`quoted_tweet_results`, `reply_to_results`), also when its result is missing. */
+function resultsId(data: Json, key: string): string | undefined {
+  const wrapper = read(data, key);
+  return asId(read(wrapper, 'rest_id'))
+    ?? asId(read(wrapper, 'result', 'rest_id'))
+    ?? asId(read(wrapper, 'result', 'tweet', 'rest_id'));
+}
+
+/** Options for a post whose node lacks its id (ArticleByTweetId); the wrapper's `rest_id` names it. */
+export interface CollectTweetOptions {
+  restId?: unknown;
 }
 
 /**
@@ -856,20 +967,31 @@ export function collectTweet(
   path: string,
   collector: ArchiveCollector,
   stack: Set<string> = new Set(),
+  options: CollectTweetOptions = {},
 ): string | undefined {
   const data = unwrapTweetResult(input);
   const dataPath = asObject(input)?.__typename === 'TweetWithVisibilityResults' ? `${path}.tweet` : path;
-  const id = asId(data?.rest_id);
+  const id = asId(data?.rest_id) ?? asId(decodeGlobalId(data?.id, 'Tweet')) ?? asId(options.restId);
   if (!data || !id) {
     if (data) collector.warn(path, 'tweet without rest_id');
     return undefined;
   }
   if (stack.has(id)) return id;
 
-  const legacy = asObject(data.legacy);
-  const authorId = collectUser(read(data, 'core', 'user_results', 'result'), `${dataPath}.core.user_results.result`, collector)
+  // Relay nodes (2026-12) have a global `id`, `details` instead of `legacy.full_text`, and `counts`.
+  const relay = typeof data.id === 'string';
+  const details = asObject(data.details);
+  const legacy = asObject(data.legacy) ?? (relay ? {} : undefined);
+  // A quote's own quote comes as a reference: author handle and id, no content. Its id is kept by the caller.
+  if (relay && !details && data.article === undefined && legacy?.created_at === undefined) return undefined;
+
+  const authorNode = read(data, 'core', 'user_results', 'result');
+  const authorId = collectUser(authorNode, `${dataPath}.core.user_results.result`, collector)
     ?? asId(legacy?.user_id_str);
-  const createdAt = toInstant(legacy?.created_at);
+  // Reduced Relay fragments (media grids, ArticleByTweetId) have no time; the post id encodes it.
+  const createdAt = toInstant(legacy?.created_at)
+    ?? msToInstant(details?.created_at_ms)
+    ?? (relay ? snowflakeInstant(id) : undefined);
   if (!legacy || !authorId || !createdAt) {
     collector.warn(dataPath, 'tweet without legacy, author or created_at');
     return undefined;
@@ -877,32 +999,48 @@ export function collectTweet(
 
   stack.add(id);
   try {
-    const repostResult = read(legacy, 'retweeted_status_result', 'result');
+    const repostKey = read(legacy, 'retweeted_status_result', 'result') !== undefined ? 'retweeted_status_result' : 'retweeted_status_results';
+    const repostResult = read(legacy, repostKey, 'result');
     const repostOf = repostResult !== undefined
-      ? collectTweet(repostResult, `${dataPath}.legacy.retweeted_status_result.result`, collector, stack)
+      ? collectTweet(repostResult, `${dataPath}.legacy.${repostKey}.result`, collector, stack)
       : undefined;
     if (repostOf) {
       return collector.addPost({ id, authorId, createdAt, repostOf }, dataPath) ? id : undefined;
     }
 
-    // A quoted tweet carries its own quote in `nested_quoted_tweet_results` (seen since 2026-10).
-    const quoteKey = read(data, 'quoted_status_result', 'result') !== undefined ? 'quoted_status_result' : 'nested_quoted_tweet_results';
-    const quoteResult = read(data, quoteKey, 'result');
-    const quotedId = (quoteResult !== undefined
-      ? collectTweet(quoteResult, `${dataPath}.${quoteKey}.result`, collector, stack)
-      : undefined)
+    // A quoted tweet carries its own quote in `nested_quoted_tweet_results` (seen since 2026-10). The Relay client
+    // uses `quoted_tweet_results`; inside a quoted post that one is a bare reference next to the full nested one.
+    const quoteKeys = ['quoted_status_result', 'quoted_tweet_results', 'nested_quoted_tweet_results']
+      .filter((key) => read(data, key, 'result') !== undefined);
+    let quotedId: string | undefined;
+    let quoteResult: unknown;
+    for (const key of quoteKeys) {
+      const result = read(data, key, 'result');
+      const collected = collectTweet(result, `${dataPath}.${key}.result`, collector, stack);
+      if (quoteResult === undefined || (collected && !quotedId)) quoteResult = result;
+      quotedId ??= collected;
+    }
+    quotedId = quotedId
       ?? asId(legacy.quoted_status_id_str)
-      ?? asId(read(data, 'quotedRefResult', 'result', 'rest_id'));
+      ?? asId(read(data, 'quotedRefResult', 'result', 'rest_id'))
+      ?? resultsId(data, 'quoted_tweet_results')
+      ?? resultsId(data, 'nested_quoted_tweet_results');
     const quoteTombstone = readTombstone(quoteResult);
 
-    const mediaSource = asArray(read(legacy, 'extended_entities', 'media')).length > 0
-      ? 'extended_entities'
-      : 'entities';
-    const mediaIds = [...new Set(asArray(read(legacy, mediaSource, 'media'))
-      .map((item, index) => collectMedia(item, `${dataPath}.legacy.${mediaSource}.media[${index}]`, collector))
+    // Relay media are full entities in `media_entities2`; `legacy.entities.media` keeps only their links.
+    const mediaPath = asArray(read(legacy, 'extended_entities', 'media')).length > 0
+      ? ['legacy', 'extended_entities', 'media']
+      : Array.isArray(data.media_entities2) ? ['media_entities2'] : ['legacy', 'entities', 'media'];
+    const mediaIds = [...new Set(asArray(read(data, ...mediaPath))
+      .map((item, index) => collectMedia(item, `${dataPath}.${mediaPath.join('.')}[${index}]`, collector))
       .filter((value): value is string => !!value))];
 
-    const replyToPostId = asId(legacy.in_reply_to_status_id_str);
+    const replyToPostId = asId(legacy.in_reply_to_status_id_str) ?? resultsId(data, 'reply_to_results');
+    const replyUser = read(data, 'reply_to_user_results');
+    const replyToUserId = asId(legacy.in_reply_to_user_id_str)
+      ?? asId(read(replyUser, 'rest_id'))
+      ?? (read(replyUser, 'result') !== undefined ? userIdOf(read(replyUser, 'result')) : undefined);
+    const replyToHandle = asText(legacy.in_reply_to_screen_name) ?? asText(read(replyUser, 'result', 'core', 'screen_name'));
     const conversationId = asId(legacy.conversation_id_str);
     const editIds = asArray(read(data, 'edit_control', 'edit_control_initial', 'edit_tweet_ids') ?? read(data, 'edit_control', 'edit_tweet_ids'))
       .map(asId)
@@ -910,7 +1048,7 @@ export function collectTweet(
     const note = asObject(data.birdwatch_pivot);
     const noteText = timelineTextToRichText(note?.subtitle);
     // The content warning sits on the visibility wrapper, next to the post.
-    const warning = read(input, 'mediaVisibilityResults', 'blurred_image_interstitial');
+    const warning = readFirst(input, ['mediaVisibilityResults', 'blurred_image_interstitial'], ['media_visibility_results', 'blurred_image_interstitial']);
     const warningTitle = asText(read(warning, 'title', 'text'));
     const communityId = asId(read(data, 'community_results', 'result', 'id_str'));
     const aiDisclosure = asObject(read(data, 'content_disclosure', 'ai_generated_disclosure'));
@@ -924,7 +1062,7 @@ export function collectTweet(
       ...compact({
         conversationId: conversationId && conversationId !== id ? conversationId : undefined,
         replyTo: replyToPostId
-          ? compact({ postId: replyToPostId, userId: asId(legacy.in_reply_to_user_id_str), handle: asText(legacy.in_reply_to_screen_name) })
+          ? compact({ postId: replyToPostId, userId: replyToUserId, handle: replyToHandle })
           : undefined,
         quote: quotedId
           ? compact({ postId: quotedId, url: asText(read(legacy, 'quoted_status_permalink', 'expanded')), tombstone: quoteTombstone })
@@ -937,11 +1075,11 @@ export function collectTweet(
         article: collectArticle(data.article, `${dataPath}.article`, collector),
         place: normalizePlace(legacy.place),
         counts: compact({
-          replies: asCount(legacy.reply_count),
-          reposts: asCount(legacy.retweet_count),
-          quotes: asCount(legacy.quote_count),
-          likes: asCount(legacy.favorite_count),
-          bookmarks: asCount(legacy.bookmark_count),
+          replies: asCount(legacy.reply_count ?? read(data, 'counts', 'reply_count')),
+          reposts: asCount(legacy.retweet_count ?? read(data, 'counts', 'retweet_count')),
+          quotes: asCount(legacy.quote_count ?? read(data, 'counts', 'quote_count')),
+          likes: asCount(legacy.favorite_count ?? read(data, 'counts', 'favorite_count')),
+          bookmarks: asCount(legacy.bookmark_count ?? read(data, 'counts', 'bookmark_count')),
           views: asCount(read(data, 'views', 'count')),
         }),
         editIds: editIds.length > 1 ? editIds : undefined,
@@ -951,13 +1089,13 @@ export function collectTweet(
             title: asText(note?.title),
             text: noteText,
             lang: asText(read(note, 'note', 'language')),
-            url: asText(note?.destinationUrl),
+            url: asText(note?.destinationUrl) ?? asText(note?.destination_url),
           })
           : undefined,
         sensitive: asBoolean(legacy.possibly_sensitive),
         contentWarning: warningTitle ? compact({ title: warningTitle, text: asText(read(warning, 'text', 'text')) }) : undefined,
         community: communityId ? { id: communityId } : undefined,
-        replyPolicy: asText(read(legacy, 'conversation_control', 'policy')),
+        replyPolicy: asText(read(legacy, 'conversation_control', 'policy') ?? read(data, 'conversation_control', 'policy')),
         paidPromotion: asBoolean(read(data, 'content_disclosure', 'advertising_disclosure', 'is_paid_promotion')),
         aiGenerated: aiMedia !== undefined && aiSource ? { media: aiMedia, source: aiSource } : undefined,
       }),
