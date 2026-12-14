@@ -659,6 +659,23 @@ function assertParsedRecords(parsed: ParsedResponse, label: string): void {
   }
 }
 
+interface FixtureStats { files: number; ordered: number; posts: number; users: number; media: number; continued: number; empty: number }
+
+function entryOf(stats: Map<string, FixtureStats>, operationName: string): FixtureStats {
+  let entry = stats.get(operationName);
+  if (!entry) stats.set(operationName, entry = { files: 0, ordered: 0, posts: 0, users: 0, media: 0, continued: 0, empty: 0 });
+  return entry;
+}
+
+/** Post results with content anywhere in a raw response (`Tweet` nodes, also behind a visibility wrapper). */
+function countTweetResults(value: unknown): number {
+  if (Array.isArray(value)) return value.reduce((sum: number, item) => sum + countTweetResults(item), 0);
+  if (!value || typeof value !== 'object') return 0;
+  const node = value as Record<string, unknown>;
+  const own = node.__typename === 'Tweet' ? 1 : 0;
+  return own + Object.values(node).reduce((sum: number, item) => sum + countTweetResults(item), 0);
+}
+
 function main(): void {
   assertTextScenarios();
   assertRelationScenarios();
@@ -675,7 +692,7 @@ function main(): void {
   console.log('inline scenarios: ok');
 
   const fixtures = loadDumpFixtures();
-  const stats = new Map<string, { files: number; ordered: number; posts: number; users: number; media: number; continued: number }>();
+  const stats = new Map<string, FixtureStats>();
   const unsupported = new Set<string>();
   const bottomCursors = new Set<string>();
 
@@ -692,11 +709,18 @@ function main(): void {
     for (const id of ordered) {
       if (!parsed.posts.has(id)) fail(`[${fixture.source}] ordered post ${id} missing`);
     }
-    if (endpoint.kind === 'timeline' && ordered.length === 0) fail(`[${fixture.source}] timeline produced no posts`);
+    // A page past the end, or People search results, has no posts at all; only those may be empty.
+    if (endpoint.kind === 'timeline' && ordered.length === 0 && countTweetResults(fixture.response) > 0) {
+      fail(`[${fixture.source}] timeline produced no posts`);
+    }
+    if (endpoint.kind === 'timeline' && ordered.length === 0) entryOf(stats, fixture.operationName).empty += 1;
+    if (endpoint.kind !== 'timeline' && parsed.posts.size === 0 && parsed.users.size === 0 && countTweetResults(fixture.response) > 0) {
+      fail(`[${fixture.source}] response with posts produced no records`);
+    }
     const bottomCursor = (parsed as TimelineParsedResponse).bottomCursor;
     if (bottomCursor) bottomCursors.add(bottomCursor);
 
-    const entry = stats.get(fixture.operationName) ?? { files: 0, ordered: 0, posts: 0, users: 0, media: 0, continued: 0 };
+    const entry = entryOf(stats, fixture.operationName);
     entry.files += 1;
     entry.ordered += ordered.length;
     entry.posts += parsed.posts.size;
@@ -716,7 +740,7 @@ function main(): void {
     if (entry && typeof cursor === 'string' && bottomCursors.has(cursor)) entry.continued += 1;
   }
   for (const [operationName, entry] of [...stats.entries()].sort()) {
-    console.log(`${operationName}: files=${entry.files}, ordered=${entry.ordered}, posts=${entry.posts}, users=${entry.users}, media=${entry.media}, continued=${entry.continued}`);
+    console.log(`${operationName}: files=${entry.files}, ordered=${entry.ordered}, posts=${entry.posts}, users=${entry.users}, media=${entry.media}, continued=${entry.continued}${entry.empty ? `, empty=${entry.empty}` : ''}`);
   }
   if (unsupported.size) console.log(`unsupported operations skipped: ${[...unsupported].sort().join(', ')}`);
 }
